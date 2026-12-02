@@ -18,3 +18,12 @@ repos:
       - id: check-toml
       - id: check-merge-conflict
       - id: detect-private-key
+
+  - repo: local
+    hooks:
+      - id: pytest
+        name: Run pytest
+        entry: pytest -v
+        language: system
+        pass_filenames: false
+        always_run: true
