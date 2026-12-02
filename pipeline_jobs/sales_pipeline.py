@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 # 3. Pipeline execution
 # ----------------------------------
 
-def run_sales_pipeline():
+def run_sales_pipeline(input_file=INPUT_FILE):
 
     start_time = time.time()
 
@@ -46,7 +46,7 @@ def run_sales_pipeline():
         # STEP 1: Extract
         logger.info("Extracting source data")
 
-        df = pd.read_csv(INPUT_FILE)
+        df = pd.read_csv(input_file)
 
         source_records = len(df)
 
@@ -81,6 +81,12 @@ def run_sales_pipeline():
 
         if df["order_id"].isnull().any():
             raise ValueError("Order ID contains null values")
+
+        if df["customer_id"].isnull().any():
+            raise ValueError("Customer ID contains null values")
+
+        if df["order_date"].isnull().any():
+            raise ValueError("Invalid order date values detected")
 
         if df["quantity"].isnull().any():
             raise ValueError("Invalid quantity values detected")

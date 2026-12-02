@@ -1,0 +1,4 @@
+order_id,customer_id,product,quantity,price,order_date
+3001,C301,Laptop,1,55000,2026-11-01
+3002,C302,Mouse,0,500,2026-11-01
+3003,C303,Keyboard,2,1500,2026-11-02
