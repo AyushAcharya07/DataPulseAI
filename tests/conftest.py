@@ -1,3 +1,5 @@
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 import pipeline_jobs.sales_pipeline as sales_pipeline
@@ -28,3 +30,16 @@ def create_sales_csv(tmp_path):
         return csv_file
 
     return _create
+
+
+@pytest.fixture
+def mock_db_connection():
+    """Provide a mocked PostgreSQL connection."""
+
+    with patch(
+        "datapulse.db.pipeline_repository.get_db_connection"
+    ) as mock_get_connection:
+        connection = MagicMock()
+        mock_get_connection.return_value = connection
+
+        yield connection
