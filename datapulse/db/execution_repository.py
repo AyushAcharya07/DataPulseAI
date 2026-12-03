@@ -7,7 +7,7 @@ from psycopg.types.json import Jsonb
 from datapulse.db.connection import get_db_connection
 
 
-def save_execution_report(report, pipeline_name):
+def save_execution_report(report, pipeline_name, pipeline_id=None):
     """Save a pipeline execution report to PostgreSQL."""
 
     metrics = report["metrics"]
@@ -21,6 +21,8 @@ def save_execution_report(report, pipeline_name):
         else None
     )
 
+    registered_pipeline_id = UUID(str(pipeline_id)) if pipeline_id is not None else None
+
     error = report.get("error")
 
     connection = get_db_connection()
@@ -31,6 +33,7 @@ def save_execution_report(report, pipeline_name):
                 """
                 INSERT INTO pipeline_executions (
                     execution_id,
+                    pipeline_id,
                     pipeline_name,
                     status,
                     started_at,
@@ -44,12 +47,13 @@ def save_execution_report(report, pipeline_name):
                 )
                 VALUES (
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s
                 )
                 RETURNING id;
                 """,
                 (
                     UUID(report["execution_id"]),
+                    registered_pipeline_id,
                     pipeline_name,
                     report["status"],
                     started_at,
