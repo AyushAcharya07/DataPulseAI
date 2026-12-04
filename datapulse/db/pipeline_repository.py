@@ -12,10 +12,11 @@ def register_pipeline(
     script_storage_key=None,
     dependency_storage_key=None,
     configuration=None,
+    pipeline_id=None,
 ):
     """Register a new pipeline in PostgreSQL."""
 
-    pipeline_id = uuid4()
+    pipeline_id = pipeline_id or uuid4()
 
     connection = get_db_connection()
 
