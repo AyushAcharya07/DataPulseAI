@@ -3,7 +3,9 @@ from time import perf_counter
 from uuid import uuid4
 
 from datapulse.db.execution_repository import save_execution_report
-from datapulse.db.pipeline_repository import get_pipeline_by_id
+from datapulse.execution.docker_executor import DockerExecutor
+from datapulse.execution.docker_image_builder import DockerImageBuilder
+from datapulse.execution.pipeline_resolver import PipelineResolver
 
 
 def execute_pipeline(pipeline_function, pipeline_name):
@@ -22,33 +24,74 @@ def execute_pipeline(pipeline_function, pipeline_name):
     }
 
 
-def execute_registered_pipeline(pipeline_id, pipeline_function):
-    """Execute an active registered pipeline and persist its report."""
+def execute_registered_pipeline(
+    pipeline_id,
+    input_directory,
+    output_directory,
+    resolver=None,
+    image_builder=None,
+    docker_executor=None,
+):
+    """Execute an active registered pipeline inside an isolated Docker container."""
 
-    # Step 1: Retrieve pipeline metadata
-    pipeline = get_pipeline_by_id(pipeline_id)
+    resolver = resolver or PipelineResolver()
+    image_builder = image_builder or DockerImageBuilder()
+    docker_executor = docker_executor or DockerExecutor()
 
-    if pipeline is None:
-        raise LookupError(f"Pipeline not found: {pipeline_id}")
-
-    # Step 2: Validate pipeline status
-    if pipeline["status"] != "ACTIVE":
-        raise RuntimeError(f"Pipeline '{pipeline['pipeline_name']}' is not active.")
-
-    # Step 3: Execute the pipeline
-    started_at = datetime.now(UTC)
-    start_time = perf_counter()
+    # Step 1: Resolve registered pipeline artifacts.
+    resolved_pipeline = resolver.resolve_pipeline(pipeline_id)
 
     try:
-        execution_report = pipeline_function()
+        started_at = datetime.now(UTC)
+        start_time = perf_counter()
 
-    except Exception as error:
+        # Step 2: Build or reuse the pipeline's Docker image.
+        image = image_builder.build_image(resolved_pipeline["dependency_path"])
+
+        # Step 3: Execute the pipeline inside Docker.
+        execution_result = docker_executor.run_container(
+            image=image,
+            script_path=resolved_pipeline["script_path"],
+            input_directory=input_directory,
+            output_directory=output_directory,
+        )
+
         completed_at = datetime.now(UTC)
         duration = round(perf_counter() - start_time, 2)
 
+        # Step 4: Interpret the Docker execution result.
+        docker_status = execution_result["status"]
+
+        if docker_status == "SUCCESS":
+            execution_status = "SUCCESS"
+            error = None
+
+        elif docker_status == "TIMEOUT":
+            execution_status = "FAILED"
+            error = {
+                "type": "TimeoutError",
+                "message": execution_result.get("stderr")
+                or "Pipeline execution timed out.",
+                "stage": "EXECUTION",
+            }
+
+        elif docker_status == "FAILED":
+            execution_status = "FAILED"
+            error = {
+                "type": "DockerExecutionError",
+                "message": execution_result.get("stderr")
+                or execution_result.get("stdout")
+                or "Docker pipeline execution failed.",
+                "stage": "EXECUTION",
+            }
+
+        else:
+            raise RuntimeError(f"Unexpected Docker execution status: {docker_status}")
+
+        # Step 5: Construct the execution report.
         execution_report = {
             "execution_id": str(uuid4()),
-            "status": "FAILED",
+            "status": execution_status,
             "started_at": started_at.isoformat(),
             "completed_at": completed_at.isoformat(),
             "duration_seconds": duration,
@@ -58,21 +101,22 @@ def execute_registered_pipeline(pipeline_id, pipeline_function):
                 "records_removed": 0,
             },
             "output_file": None,
-            "error": {
-                "type": type(error).__name__,
-                "message": str(error),
-                "stage": "EXECUTION",
-            },
+            "error": error,
+            "execution_details": execution_result,
         }
 
-    # Step 4: Persist the execution report
-    database_record_id = save_execution_report(
-        execution_report,
-        pipeline["pipeline_name"],
-        pipeline_id=pipeline["pipeline_id"],
-    )
+        # Step 6: Persist the execution report.
+        database_record_id = save_execution_report(
+            execution_report,
+            resolved_pipeline["pipeline_name"],
+            pipeline_id=resolved_pipeline["pipeline_id"],
+        )
 
-    return {
-        "execution_report": execution_report,
-        "database_record_id": database_record_id,
-    }
+        return {
+            "execution_report": execution_report,
+            "database_record_id": database_record_id,
+        }
+
+    finally:
+        # Step 7: Always clean up the resolved workspace.
+        resolver.cleanup_workspace(resolved_pipeline)
