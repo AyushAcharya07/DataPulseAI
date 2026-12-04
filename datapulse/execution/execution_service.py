@@ -1,4 +1,6 @@
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
 
@@ -6,6 +8,80 @@ from datapulse.db.execution_repository import save_execution_report
 from datapulse.execution.docker_executor import DockerExecutor
 from datapulse.execution.docker_image_builder import DockerImageBuilder
 from datapulse.execution.pipeline_resolver import PipelineResolver
+
+
+def _read_execution_metadata(output_directory):
+    """Read and validate the optional pipeline execution report."""
+
+    report_file = output_directory / ".datapulse_execution_report.json"
+
+    if not report_file.exists():
+        return {
+            "metrics": {
+                "source_records": None,
+                "processed_records": None,
+                "records_removed": None,
+            },
+            "output_file": None,
+        }
+
+    with report_file.open("r", encoding="utf-8") as file:
+        report = json.load(file)
+
+    if not isinstance(report, dict):
+        raise ValueError("Execution report must contain a JSON object.")
+
+    metrics = report.get("metrics")
+
+    if not isinstance(metrics, dict):
+        raise ValueError("Execution report must contain a metrics object.")
+
+    required_metrics = (
+        "source_records",
+        "processed_records",
+        "records_removed",
+    )
+
+    validated_metrics = {}
+
+    for metric in required_metrics:
+        value = metrics.get(metric)
+
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(
+                f"Execution report metric '{metric}' must be a non-negative integer."
+            )
+
+        validated_metrics[metric] = value
+
+    output_file = report.get("output_file")
+
+    if output_file is not None:
+        if not isinstance(output_file, str) or not output_file.strip():
+            raise ValueError("Execution report output_file must be a non-empty string.")
+
+        output_path = Path(output_file)
+
+        if output_path.is_absolute() or ".." in output_path.parts:
+            raise ValueError(
+                "Execution report output_file points outside the output directory."
+            )
+        resolved_output_path = (output_directory / output_path).resolve()
+
+        if not resolved_output_path.is_relative_to(output_directory.resolve()):
+            raise ValueError(
+                "Execution report output_file points outside the output directory."
+            )
+
+        if not resolved_output_path.is_file():
+            raise ValueError("Execution report output_file does not exist.")
+
+        output_file = output_path.as_posix()
+
+    return {
+        "metrics": validated_metrics,
+        "output_file": output_file,
+    }
 
 
 def execute_pipeline(pipeline_function, pipeline_name):
@@ -48,6 +124,11 @@ def execute_registered_pipeline(
         # Step 2: Build or reuse the pipeline's Docker image.
         image = image_builder.build_image(resolved_pipeline["dependency_path"])
 
+        # Remove any stale execution report from a previous run.
+        output_directory = Path(output_directory).resolve()
+        report_file = output_directory / ".datapulse_execution_report.json"
+        report_file.unlink(missing_ok=True)
+
         # Step 3: Execute the pipeline inside Docker.
         execution_result = docker_executor.run_container(
             image=image,
@@ -61,6 +142,27 @@ def execute_registered_pipeline(
 
         # Step 4: Interpret the Docker execution result.
         docker_status = execution_result["status"]
+
+        execution_metadata = {
+            "metrics": {
+                "source_records": None,
+                "processed_records": None,
+                "records_removed": None,
+            },
+            "output_file": None,
+        }
+
+        metadata_error = None
+
+        if docker_status == "SUCCESS":
+            try:
+                execution_metadata = _read_execution_metadata(output_directory)
+            except (ValueError, OSError, json.JSONDecodeError) as exc:
+                metadata_error = {
+                    "type": "MetadataValidationError",
+                    "message": str(exc),
+                    "stage": "METADATA",
+                }
 
         if docker_status == "SUCCESS":
             execution_status = "SUCCESS"
@@ -95,13 +197,10 @@ def execute_registered_pipeline(
             "started_at": started_at.isoformat(),
             "completed_at": completed_at.isoformat(),
             "duration_seconds": duration,
-            "metrics": {
-                "source_records": 0,
-                "processed_records": 0,
-                "records_removed": 0,
-            },
-            "output_file": None,
+            "metrics": execution_metadata["metrics"],
+            "output_file": execution_metadata["output_file"],
             "error": error,
+            "metadata_warning": metadata_error,
             "execution_details": execution_result,
         }
 

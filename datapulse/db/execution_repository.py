@@ -25,6 +25,8 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
 
     error = report.get("error")
 
+    metadata_warning = report.get("metadata_warning")
+
     connection = get_db_connection()
 
     try:
@@ -43,11 +45,12 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                     processed_records,
                     records_removed,
                     output_file,
-                    error
+                    error,
+                    metadata_warning
                 )
                 VALUES (
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s
+                    %s, %s, %s, %s, %s, %s, %s
                 )
                 RETURNING id;
                 """,
@@ -64,6 +67,7 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                     metrics["records_removed"],
                     report.get("output_file"),
                     Jsonb(error) if error is not None else None,
+                    Jsonb(metadata_warning) if metadata_warning is not None else None,
                 ),
             )
 
@@ -103,6 +107,7 @@ def get_execution_history(limit=50):
                     records_removed,
                     output_file,
                     error,
+                    metadata_warning,
                     created_at
                 FROM pipeline_executions
                 ORDER BY started_at DESC
