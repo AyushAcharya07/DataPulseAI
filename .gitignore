@@ -26,3 +26,16 @@ logs/*.log
 # OS files
 .DS_Store
 Thumbs.db
+
+
+# Node.js / React frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# Frontend environment variables
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
