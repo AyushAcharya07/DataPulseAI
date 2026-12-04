@@ -137,3 +137,27 @@ def test_register_pipeline_rollback(mock_db_connection):
     mock_db_connection.rollback.assert_called_once()
     mock_db_connection.commit.assert_not_called()
     mock_db_connection.close.assert_called_once()
+
+
+def test_register_pipeline_with_provided_uuid(mock_db_connection):
+    """Test registration using a caller-provided pipeline UUID."""
+
+    mock_cursor = mock_db_connection.cursor.return_value.__enter__.return_value
+
+    pipeline_id = UUID("44a9cb16-18be-4fd2-b5fb-db7f6b9ed2de")
+
+    mock_cursor.fetchone.return_value = (1, pipeline_id)
+
+    with patch("datapulse.db.pipeline_repository.uuid4") as mock_uuid:
+        result = register_pipeline(
+            pipeline_name="API Test Pipeline",
+            script_storage_key="pipelines/test/pipeline.py",
+            pipeline_id=pipeline_id,
+        )
+
+    assert result["id"] == 1
+    assert result["pipeline_id"] == pipeline_id
+
+    mock_uuid.assert_not_called()
+    mock_db_connection.commit.assert_called_once()
+    mock_db_connection.close.assert_called_once()
