@@ -9,6 +9,7 @@ __pycache__/
 # Environment variables and secrets
 .env
 .env.*
+!.env.example
 
 # IDE files
 .vscode/
@@ -16,6 +17,8 @@ __pycache__/
 
 # Generated output
 output/
+datapulse_storage/
+datapulse_workspaces/
 
 # Logs
 logs/*.log
