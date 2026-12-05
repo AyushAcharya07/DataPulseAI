@@ -1,13 +1,13 @@
 import shutil
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from datapulse.db.pipeline_repository import get_pipeline_by_id
 from datapulse.storage.local_storage import LocalStorage
 
 
 class PipelineResolver:
-    """Resolve registered pipeline artifacts into a local workspace."""
+    """Resolve registered pipeline artifacts within a workspace."""
 
     def __init__(
         self,
@@ -18,25 +18,34 @@ class PipelineResolver:
         self.workspace_directory = Path(workspace_directory).resolve()
         self.workspace_directory.mkdir(parents=True, exist_ok=True)
 
-    def resolve_pipeline(self, pipeline_id):
-        """Retrieve a registered pipeline's artifacts into a workspace."""
+    def resolve_pipeline(self, pipeline_id, workspace_id):
+        """Download pipeline artifacts after verifying workspace ownership."""
 
-        pipeline = get_pipeline_by_id(pipeline_id)
+        registered_pipeline_id = UUID(str(pipeline_id))
+        registered_workspace_id = UUID(str(workspace_id))
+
+        pipeline = get_pipeline_by_id(
+            registered_pipeline_id,
+            registered_workspace_id,
+        )
 
         if pipeline is None:
-            raise LookupError(f"Pipeline not found: {pipeline_id}")
+            raise LookupError("Pipeline not found in the specified workspace.")
 
         if pipeline["status"] != "ACTIVE":
-            raise RuntimeError("Cannot resolve an inactive pipeline.")
+            raise RuntimeError("Pipeline is inactive and cannot be executed.")
 
         script_storage_key = pipeline["script_storage_key"]
 
         if not script_storage_key:
-            raise ValueError("Pipeline does not have a script storage key.")
+            raise RuntimeError("Pipeline script storage key is missing.")
 
         workspace = (
-            self.workspace_directory / str(pipeline["pipeline_id"]) / str(uuid4())
-        )
+            self.workspace_directory / str(registered_pipeline_id) / str(uuid4())
+        ).resolve()
+
+        if not workspace.is_relative_to(self.workspace_directory):
+            raise ValueError("Resolved workspace is outside the workspace directory.")
 
         script_directory = workspace / "script"
         dependency_directory = workspace / "dependencies"
@@ -71,6 +80,7 @@ class PipelineResolver:
 
             return {
                 "pipeline_id": pipeline["pipeline_id"],
+                "workspace_id": registered_workspace_id,
                 "pipeline_name": pipeline["pipeline_name"],
                 "script_path": script_path,
                 "dependency_path": dependency_path,

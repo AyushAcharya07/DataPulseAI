@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
+from datapulse.api.dependencies import CurrentWorkspace
 from datapulse.api.schemas import PipelineResponse
 from datapulse.db.pipeline_repository import (
     get_all_pipelines,
@@ -21,10 +22,14 @@ router = APIRouter()
     response_model=list[PipelineResponse],
     summary="List registered pipelines",
 )
-def list_pipelines():
-    """Retrieve all registered pipelines."""
+def list_pipelines(
+    current_workspace: CurrentWorkspace,
+):
+    """Retrieve pipelines belonging to the selected workspace."""
 
-    return get_all_pipelines()
+    workspace_id = current_workspace["workspace_id"]
+
+    return get_all_pipelines(workspace_id)
 
 
 @router.post(
@@ -36,11 +41,14 @@ def list_pipelines():
 def create_pipeline(
     pipeline_name: Annotated[str, Form()],
     script: Annotated[UploadFile, File()],
+    current_workspace: CurrentWorkspace,
     description: Annotated[str | None, Form()] = None,
     requirements: Annotated[UploadFile | None, File()] = None,
     configuration: Annotated[str, Form()] = "{}",
 ):
-    """Register a pipeline with its Python script and optional dependencies."""
+    """Register a pipeline inside the authenticated user's workspace."""
+
+    workspace_id = current_workspace["workspace_id"]
 
     if not pipeline_name.strip():
         raise HTTPException(
@@ -93,12 +101,16 @@ def create_pipeline(
             result = register_pipeline_with_files(
                 pipeline_name=pipeline_name.strip(),
                 script_path=script_path,
+                workspace_id=workspace_id,
                 description=description,
                 dependency_path=dependency_path,
                 configuration=parsed_configuration,
             )
 
-        pipeline = get_pipeline_by_id(result["pipeline_id"])
+        pipeline = get_pipeline_by_id(
+            result["pipeline_id"],
+            workspace_id=workspace_id,
+        )
 
         if pipeline is None:
             raise RuntimeError("Registered pipeline could not be retrieved.")

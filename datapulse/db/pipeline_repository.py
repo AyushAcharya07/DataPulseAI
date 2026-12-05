@@ -8,15 +8,18 @@ from datapulse.db.connection import get_db_connection
 
 def register_pipeline(
     pipeline_name,
+    *,
+    workspace_id,
     description=None,
     script_storage_key=None,
     dependency_storage_key=None,
     configuration=None,
     pipeline_id=None,
 ):
-    """Register a new pipeline in PostgreSQL."""
+    """Register a pipeline inside a specific workspace."""
 
-    pipeline_id = pipeline_id or uuid4()
+    registered_pipeline_id = pipeline_id or uuid4()
+    registered_workspace_id = UUID(str(workspace_id))
 
     connection = get_db_connection()
 
@@ -26,17 +29,19 @@ def register_pipeline(
                 """
                 INSERT INTO pipeline_registry (
                     pipeline_id,
+                    workspace_id,
                     pipeline_name,
                     description,
                     script_storage_key,
                     dependency_storage_key,
                     configuration
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
                 RETURNING id, pipeline_id;
                 """,
                 (
-                    pipeline_id,
+                    registered_pipeline_id,
+                    registered_workspace_id,
                     pipeline_name,
                     description,
                     script_storage_key,
@@ -62,9 +67,10 @@ def register_pipeline(
         connection.close()
 
 
-def get_all_pipelines():
-    """Retrieve all registered pipelines."""
+def get_all_pipelines(workspace_id):
+    """Retrieve pipelines belonging only to the specified workspace."""
 
+    registered_workspace_id = UUID(str(workspace_id))
     connection = get_db_connection()
 
     try:
@@ -73,8 +79,10 @@ def get_all_pipelines():
                 """
                 SELECT *
                 FROM pipeline_registry
+                WHERE workspace_id = %s
                 ORDER BY created_at DESC;
-                """
+                """,
+                (registered_workspace_id,),
             )
 
             pipelines = cursor.fetchall()
@@ -85,8 +93,11 @@ def get_all_pipelines():
         connection.close()
 
 
-def get_pipeline_by_id(pipeline_id):
-    """Retrieve a registered pipeline using its UUID."""
+def get_pipeline_by_id(pipeline_id, workspace_id):
+    """Retrieve a pipeline by UUID within the specified workspace."""
+
+    registered_pipeline_id = UUID(str(pipeline_id))
+    registered_workspace_id = UUID(str(workspace_id))
 
     connection = get_db_connection()
 
@@ -96,9 +107,13 @@ def get_pipeline_by_id(pipeline_id):
                 """
                 SELECT *
                 FROM pipeline_registry
-                WHERE pipeline_id = %s;
+                WHERE pipeline_id = %s
+                  AND workspace_id = %s;
                 """,
-                (UUID(str(pipeline_id)),),
+                (
+                    registered_pipeline_id,
+                    registered_workspace_id,
+                ),
             )
 
             pipeline = cursor.fetchone()
@@ -109,11 +124,14 @@ def get_pipeline_by_id(pipeline_id):
         connection.close()
 
 
-def update_pipeline_status(pipeline_id, status):
-    """Update the status of a registered pipeline."""
+def update_pipeline_status(pipeline_id, workspace_id, status):
+    """Update a pipeline's status within the specified workspace."""
 
     if status not in ("ACTIVE", "INACTIVE"):
         raise ValueError("Status must be ACTIVE or INACTIVE")
+
+    registered_pipeline_id = UUID(str(pipeline_id))
+    registered_workspace_id = UUID(str(workspace_id))
 
     connection = get_db_connection()
 
@@ -125,16 +143,21 @@ def update_pipeline_status(pipeline_id, status):
                 SET status = %s,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE pipeline_id = %s
+                  AND workspace_id = %s
                 RETURNING pipeline_id, status;
                 """,
-                (status, UUID(str(pipeline_id))),
+                (
+                    status,
+                    registered_pipeline_id,
+                    registered_workspace_id,
+                ),
             )
 
-            updated_pipeline = cursor.fetchone()
+            result = cursor.fetchone()
 
         connection.commit()
 
-        return updated_pipeline
+        return result
 
     except Exception:
         connection.rollback()
