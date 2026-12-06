@@ -7,24 +7,32 @@ from psycopg.types.json import Jsonb
 from datapulse.db.connection import get_db_connection
 
 
-def save_execution_report(report, pipeline_name, pipeline_id=None):
-    """Save a pipeline execution report to PostgreSQL."""
+def save_execution_report(
+    report,
+    pipeline_name,
+    *,
+    workspace_id,
+    pipeline_id=None,
+):
+    """Save an execution report inside a specific workspace."""
+
+    registered_workspace_id = UUID(str(workspace_id))
+
+    registered_pipeline_id = UUID(str(pipeline_id)) if pipeline_id is not None else None
 
     metrics = report["metrics"]
 
     started_at = datetime.fromisoformat(report["started_at"].replace("Z", "+00:00"))
 
     completed_at_value = report.get("completed_at")
+
     completed_at = (
         datetime.fromisoformat(completed_at_value.replace("Z", "+00:00"))
         if completed_at_value
         else None
     )
 
-    registered_pipeline_id = UUID(str(pipeline_id)) if pipeline_id is not None else None
-
     error = report.get("error")
-
     metadata_warning = report.get("metadata_warning")
 
     connection = get_db_connection()
@@ -36,6 +44,7 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                 INSERT INTO pipeline_executions (
                     execution_id,
                     pipeline_id,
+                    workspace_id,
                     pipeline_name,
                     status,
                     started_at,
@@ -49,7 +58,7 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                     metadata_warning
                 )
                 VALUES (
-                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s, %s
                 )
                 RETURNING id;
@@ -57,6 +66,7 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                 (
                     UUID(report["execution_id"]),
                     registered_pipeline_id,
+                    registered_workspace_id,
                     pipeline_name,
                     report["status"],
                     started_at,
@@ -67,7 +77,7 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
                     metrics["records_removed"],
                     report.get("output_file"),
                     Jsonb(error) if error is not None else None,
-                    Jsonb(metadata_warning) if metadata_warning is not None else None,
+                    (Jsonb(metadata_warning) if metadata_warning is not None else None),
                 ),
             )
 
@@ -85,9 +95,10 @@ def save_execution_report(report, pipeline_name, pipeline_id=None):
         connection.close()
 
 
-def get_execution_history(limit=50):
-    """Retrieve the most recent pipeline execution records."""
+def get_execution_history(workspace_id, limit=50):
+    """Retrieve recent execution records belonging to a workspace."""
 
+    registered_workspace_id = UUID(str(workspace_id))
     connection = get_db_connection()
 
     try:
@@ -97,6 +108,8 @@ def get_execution_history(limit=50):
                 SELECT
                     id,
                     execution_id,
+                    pipeline_id,
+                    workspace_id,
                     pipeline_name,
                     status,
                     started_at,
@@ -110,10 +123,11 @@ def get_execution_history(limit=50):
                     metadata_warning,
                     created_at
                 FROM pipeline_executions
+                WHERE workspace_id = %s
                 ORDER BY started_at DESC
                 LIMIT %s;
                 """,
-                (limit,),
+                (registered_workspace_id, limit),
             )
 
             executions = cursor.fetchall()
@@ -124,9 +138,10 @@ def get_execution_history(limit=50):
         connection.close()
 
 
-def get_executions_by_pipeline(pipeline_name, limit=50):
-    """Retrieve execution records for a specific pipeline."""
+def get_executions_by_pipeline(pipeline_name, workspace_id, limit=50):
+    """Retrieve a pipeline's execution records within a workspace."""
 
+    registered_workspace_id = UUID(str(workspace_id))
     connection = get_db_connection()
 
     try:
@@ -136,10 +151,15 @@ def get_executions_by_pipeline(pipeline_name, limit=50):
                 SELECT *
                 FROM pipeline_executions
                 WHERE pipeline_name = %s
+                  AND workspace_id = %s
                 ORDER BY started_at DESC
                 LIMIT %s;
                 """,
-                (pipeline_name, limit),
+                (
+                    pipeline_name,
+                    registered_workspace_id,
+                    limit,
+                ),
             )
 
             executions = cursor.fetchall()
@@ -150,8 +170,11 @@ def get_executions_by_pipeline(pipeline_name, limit=50):
         connection.close()
 
 
-def get_execution_by_id(execution_id):
-    """Retrieve a pipeline execution using its execution UUID."""
+def get_execution_by_id(execution_id, workspace_id):
+    """Retrieve an execution UUID only within the specified workspace."""
+
+    registered_execution_id = UUID(str(execution_id))
+    registered_workspace_id = UUID(str(workspace_id))
 
     connection = get_db_connection()
 
@@ -161,9 +184,13 @@ def get_execution_by_id(execution_id):
                 """
                 SELECT *
                 FROM pipeline_executions
-                WHERE execution_id = %s;
+                WHERE execution_id = %s
+                  AND workspace_id = %s;
                 """,
-                (UUID(str(execution_id)),),
+                (
+                    registered_execution_id,
+                    registered_workspace_id,
+                ),
             )
 
             execution = cursor.fetchone()

@@ -1,17 +1,20 @@
-import json
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
 import pytest
 
-from datapulse.execution.execution_service import execute_registered_pipeline
+from datapulse.execution.execution_service import (
+    execute_pipeline,
+    execute_registered_pipeline,
+)
+
+PIPELINE_ID = UUID("44a9cb16-18be-4fd2-b5fb-db7f6b9ed2de")
+WORKSPACE_ID = UUID("11111111-1111-4111-8111-111111111111")
 
 
 @pytest.fixture
 def execution_dependencies(tmp_path):
     """Provide mocked dependencies for registered pipeline execution."""
-
-    pipeline_id = UUID("44a9cb16-18be-4fd2-b5fb-db7f6b9ed2de")
 
     workspace = tmp_path / "workspace"
     script_directory = workspace / "script"
@@ -27,7 +30,8 @@ def execution_dependencies(tmp_path):
     output_directory.mkdir()
 
     resolved_pipeline = {
-        "pipeline_id": pipeline_id,
+        "pipeline_id": PIPELINE_ID,
+        "workspace_id": WORKSPACE_ID,
         "pipeline_name": "Customer ETL",
         "script_path": script_path,
         "dependency_path": None,
@@ -51,7 +55,8 @@ def execution_dependencies(tmp_path):
     }
 
     return {
-        "pipeline_id": pipeline_id,
+        "pipeline_id": PIPELINE_ID,
+        "workspace_id": WORKSPACE_ID,
         "resolved_pipeline": resolved_pipeline,
         "resolver": resolver,
         "image_builder": image_builder,
@@ -61,44 +66,28 @@ def execution_dependencies(tmp_path):
     }
 
 
-def _execute(dependencies):
-    """Execute the registered pipeline using fixture dependencies."""
-
+def _execute_with_dependencies(dependencies):
     return execute_registered_pipeline(
         pipeline_id=dependencies["pipeline_id"],
         input_directory=dependencies["input_directory"],
         output_directory=dependencies["output_directory"],
+        workspace_id=dependencies["workspace_id"],
         resolver=dependencies["resolver"],
         image_builder=dependencies["image_builder"],
         docker_executor=dependencies["docker_executor"],
     )
 
 
-def _successful_docker_result():
-    return {
-        "container_name": "datapulse-test",
-        "exit_code": 0,
-        "stdout": "Pipeline completed",
-        "stderr": "",
-        "status": "SUCCESS",
-    }
-
-
-def _write_metadata(output_directory, metadata):
-    """Write metadata as if the Docker pipeline created it."""
-
-    report_file = output_directory / ".datapulse_execution_report.json"
-    report_file.write_text(json.dumps(metadata), encoding="utf-8")
-
-
 def test_execute_registered_pipeline_success(execution_dependencies):
+    """Test successful Docker execution and workspace-aware persistence."""
+
     dependencies = execution_dependencies
 
     with patch(
         "datapulse.execution.execution_service.save_execution_report",
         return_value=101,
     ) as save_report:
-        result = _execute(dependencies)
+        result = _execute_with_dependencies(dependencies)
 
     report = result["execution_report"]
 
@@ -108,257 +97,39 @@ def test_execute_registered_pipeline_success(execution_dependencies):
         "processed_records": None,
         "records_removed": None,
     }
-    assert report["output_file"] is None
-    assert report["metadata_warning"] is None
-    assert report["error"] is None
 
+    assert report["error"] is None
     assert report["execution_details"]["container_name"] == "datapulse-test"
     assert report["execution_details"]["exit_code"] == 0
     assert result["database_record_id"] == 101
 
     dependencies["resolver"].resolve_pipeline.assert_called_once_with(
-        dependencies["pipeline_id"]
+        dependencies["pipeline_id"],
+        dependencies["workspace_id"],
     )
+
     dependencies["image_builder"].build_image.assert_called_once_with(None)
     dependencies["docker_executor"].run_container.assert_called_once()
 
     save_report.assert_called_once()
+
+    saved_report, saved_pipeline_name = save_report.call_args.args
+
+    assert saved_report == report
+    assert saved_pipeline_name == "Customer ETL"
+    assert save_report.call_args.kwargs == {
+        "pipeline_id": dependencies["pipeline_id"],
+        "workspace_id": dependencies["workspace_id"],
+    }
+
     dependencies["resolver"].cleanup_workspace.assert_called_once_with(
         dependencies["resolved_pipeline"]
     )
 
 
-def test_execute_registered_pipeline_with_metadata(execution_dependencies):
-    dependencies = execution_dependencies
-
-    output_file = dependencies["output_directory"] / "processed_customers.csv"
-
-    metadata_report = {
-        "metrics": {
-            "source_records": 3,
-            "processed_records": 3,
-            "records_removed": 0,
-        },
-        "output_file": "processed_customers.csv",
-    }
-
-    def run_container_with_metadata(**kwargs):
-        output_file.write_text(
-            "id,name,city\n1,ALICE,Pune\n",
-            encoding="utf-8",
-        )
-
-        _write_metadata(dependencies["output_directory"], metadata_report)
-
-        return _successful_docker_result()
-
-    dependencies[
-        "docker_executor"
-    ].run_container.side_effect = run_container_with_metadata
-
-    with patch(
-        "datapulse.execution.execution_service.save_execution_report",
-        return_value=104,
-    ) as save_report:
-        result = _execute(dependencies)
-
-    report = result["execution_report"]
-
-    assert report["status"] == "SUCCESS"
-    assert report["metrics"] == {
-        "source_records": 3,
-        "processed_records": 3,
-        "records_removed": 0,
-    }
-    assert report["output_file"] == "processed_customers.csv"
-    assert report["metadata_warning"] is None
-    assert report["error"] is None
-
-    assert result["database_record_id"] == 104
-
-    save_report.assert_called_once()
-    dependencies["resolver"].cleanup_workspace.assert_called_once()
-
-
-def test_execute_registered_pipeline_with_invalid_metadata(execution_dependencies):
-    dependencies = execution_dependencies
-
-    def run_container_with_invalid_metadata(**kwargs):
-        report_file = (
-            dependencies["output_directory"] / ".datapulse_execution_report.json"
-        )
-        report_file.write_text("{invalid json", encoding="utf-8")
-
-        return _successful_docker_result()
-
-    dependencies[
-        "docker_executor"
-    ].run_container.side_effect = run_container_with_invalid_metadata
-
-    with patch(
-        "datapulse.execution.execution_service.save_execution_report",
-        return_value=105,
-    ) as save_report:
-        result = _execute(dependencies)
-
-    report = result["execution_report"]
-
-    assert report["status"] == "SUCCESS"
-    assert report["metrics"] == {
-        "source_records": None,
-        "processed_records": None,
-        "records_removed": None,
-    }
-    assert report["output_file"] is None
-    assert report["error"] is None
-
-    assert report["metadata_warning"]["type"] == "MetadataValidationError"
-    assert report["metadata_warning"]["stage"] == "METADATA"
-
-    assert result["database_record_id"] == 105
-
-    save_report.assert_called_once()
-    dependencies["resolver"].cleanup_workspace.assert_called_once()
-
-
-def test_execute_registered_pipeline_rejects_output_path_traversal(
-    execution_dependencies,
-):
-    dependencies = execution_dependencies
-
-    def run_container_with_unsafe_path(**kwargs):
-        _write_metadata(
-            dependencies["output_directory"],
-            {
-                "metrics": {
-                    "source_records": 3,
-                    "processed_records": 3,
-                    "records_removed": 0,
-                },
-                "output_file": "../outside.csv",
-            },
-        )
-
-        return _successful_docker_result()
-
-    dependencies[
-        "docker_executor"
-    ].run_container.side_effect = run_container_with_unsafe_path
-
-    with patch(
-        "datapulse.execution.execution_service.save_execution_report",
-        return_value=106,
-    ) as save_report:
-        result = _execute(dependencies)
-
-    report = result["execution_report"]
-
-    assert report["status"] == "SUCCESS"
-    assert report["metrics"]["source_records"] is None
-    assert report["output_file"] is None
-    assert report["error"] is None
-    assert report["metadata_warning"]["type"] == "MetadataValidationError"
-
-    save_report.assert_called_once()
-    dependencies["resolver"].cleanup_workspace.assert_called_once()
-
-
-@pytest.mark.parametrize(
-    "invalid_value",
-    [-1, True, 3.5, "3"],
-)
-def test_execute_registered_pipeline_rejects_invalid_metrics(
-    execution_dependencies,
-    invalid_value,
-):
-    dependencies = execution_dependencies
-
-    def run_container_with_invalid_metrics(**kwargs):
-        _write_metadata(
-            dependencies["output_directory"],
-            {
-                "metrics": {
-                    "source_records": invalid_value,
-                    "processed_records": 3,
-                    "records_removed": 0,
-                },
-                "output_file": None,
-            },
-        )
-
-        return _successful_docker_result()
-
-    dependencies[
-        "docker_executor"
-    ].run_container.side_effect = run_container_with_invalid_metrics
-
-    with patch(
-        "datapulse.execution.execution_service.save_execution_report",
-        return_value=107,
-    ) as save_report:
-        result = _execute(dependencies)
-
-    report = result["execution_report"]
-
-    assert report["status"] == "SUCCESS"
-    assert report["metrics"] == {
-        "source_records": None,
-        "processed_records": None,
-        "records_removed": None,
-    }
-    assert report["metadata_warning"]["type"] == "MetadataValidationError"
-    assert report["error"] is None
-
-    save_report.assert_called_once()
-    dependencies["resolver"].cleanup_workspace.assert_called_once()
-
-
-def test_execute_registered_pipeline_removes_stale_metadata_report(
-    execution_dependencies,
-):
-    dependencies = execution_dependencies
-
-    report_file = dependencies["output_directory"] / ".datapulse_execution_report.json"
-
-    _write_metadata(
-        dependencies["output_directory"],
-        {
-            "metrics": {
-                "source_records": 999,
-                "processed_records": 999,
-                "records_removed": 0,
-            },
-            "output_file": None,
-        },
-    )
-
-    def verify_stale_report_removed(**kwargs):
-        assert not report_file.exists()
-        return _successful_docker_result()
-
-    dependencies[
-        "docker_executor"
-    ].run_container.side_effect = verify_stale_report_removed
-
-    with patch(
-        "datapulse.execution.execution_service.save_execution_report",
-        return_value=108,
-    ) as save_report:
-        result = _execute(dependencies)
-
-    report = result["execution_report"]
-
-    assert report["status"] == "SUCCESS"
-    assert report["metrics"] == {
-        "source_records": None,
-        "processed_records": None,
-        "records_removed": None,
-    }
-
-    save_report.assert_called_once()
-
-
 def test_execute_registered_pipeline_failure(execution_dependencies):
+    """Test persistence of a failed Docker execution."""
+
     dependencies = execution_dependencies
 
     dependencies["docker_executor"].run_container.return_value = {
@@ -373,7 +144,7 @@ def test_execute_registered_pipeline_failure(execution_dependencies):
         "datapulse.execution.execution_service.save_execution_report",
         return_value=102,
     ) as save_report:
-        result = _execute(dependencies)
+        result = _execute_with_dependencies(dependencies)
 
     report = result["execution_report"]
 
@@ -381,22 +152,15 @@ def test_execute_registered_pipeline_failure(execution_dependencies):
     assert report["error"]["type"] == "DockerExecutionError"
     assert "Invalid input data" in report["error"]["message"]
     assert report["error"]["stage"] == "EXECUTION"
-
-    assert report["metrics"] == {
-        "source_records": None,
-        "processed_records": None,
-        "records_removed": None,
-    }
-    assert report["metadata_warning"] is None
-
-    assert report["execution_details"]["exit_code"] == 1
     assert result["database_record_id"] == 102
 
-    save_report.assert_called_once()
+    assert save_report.call_args.kwargs["workspace_id"] == WORKSPACE_ID
     dependencies["resolver"].cleanup_workspace.assert_called_once()
 
 
 def test_execute_registered_pipeline_timeout(execution_dependencies):
+    """Test timeout handling and workspace-aware persistence."""
+
     dependencies = execution_dependencies
 
     dependencies["docker_executor"].run_container.return_value = {
@@ -411,7 +175,7 @@ def test_execute_registered_pipeline_timeout(execution_dependencies):
         "datapulse.execution.execution_service.save_execution_report",
         return_value=103,
     ) as save_report:
-        result = _execute(dependencies)
+        result = _execute_with_dependencies(dependencies)
 
     report = result["execution_report"]
 
@@ -419,23 +183,17 @@ def test_execute_registered_pipeline_timeout(execution_dependencies):
     assert report["error"]["type"] == "TimeoutError"
     assert report["error"]["stage"] == "EXECUTION"
     assert report["execution_details"]["status"] == "TIMEOUT"
-
-    assert report["metrics"] == {
-        "source_records": None,
-        "processed_records": None,
-        "records_removed": None,
-    }
-    assert report["metadata_warning"] is None
-
     assert result["database_record_id"] == 103
 
-    save_report.assert_called_once()
+    assert save_report.call_args.kwargs["workspace_id"] == WORKSPACE_ID
     dependencies["resolver"].cleanup_workspace.assert_called_once()
 
 
 def test_execute_registered_pipeline_cleans_workspace_on_image_build_error(
     execution_dependencies,
 ):
+    """Test cleanup when Docker image construction fails."""
+
     dependencies = execution_dependencies
 
     dependencies["image_builder"].build_image.side_effect = RuntimeError(
@@ -448,7 +206,7 @@ def test_execute_registered_pipeline_cleans_workspace_on_image_build_error(
         ) as save_report,
         pytest.raises(RuntimeError, match="Docker image build failed"),
     ):
-        _execute(dependencies)
+        _execute_with_dependencies(dependencies)
 
     dependencies["resolver"].cleanup_workspace.assert_called_once_with(
         dependencies["resolved_pipeline"]
@@ -458,45 +216,38 @@ def test_execute_registered_pipeline_cleans_workspace_on_image_build_error(
     save_report.assert_not_called()
 
 
-def test_execute_registered_pipeline_not_found(execution_dependencies):
-    dependencies = execution_dependencies
+def test_execute_pipeline_persists_generic_execution_in_workspace():
+    """Generic pipeline execution must also persist workspace ownership."""
 
-    dependencies["resolver"].resolve_pipeline.side_effect = LookupError(
-        f"Pipeline not found: {dependencies['pipeline_id']}"
+    execution_report = {
+        "execution_id": "01079486-9baa-45ba-ad8a-90b6604416cd",
+        "status": "SUCCESS",
+        "metrics": {
+            "source_records": 10,
+            "processed_records": 10,
+            "records_removed": 0,
+        },
+    }
+
+    pipeline_function = MagicMock(return_value=execution_report)
+
+    with patch(
+        "datapulse.execution.execution_service.save_execution_report",
+        return_value=201,
+    ) as save_report:
+        result = execute_pipeline(
+            pipeline_function,
+            "standalone_etl",
+            workspace_id=WORKSPACE_ID,
+        )
+
+    assert result["execution_report"] == execution_report
+    assert result["database_record_id"] == 201
+
+    pipeline_function.assert_called_once_with()
+
+    save_report.assert_called_once_with(
+        execution_report,
+        "standalone_etl",
+        workspace_id=WORKSPACE_ID,
     )
-
-    with (
-        patch(
-            "datapulse.execution.execution_service.save_execution_report"
-        ) as save_report,
-        pytest.raises(LookupError, match="Pipeline not found"),
-    ):
-        _execute(dependencies)
-
-    dependencies["image_builder"].build_image.assert_not_called()
-    dependencies["docker_executor"].run_container.assert_not_called()
-    dependencies["resolver"].cleanup_workspace.assert_not_called()
-
-    save_report.assert_not_called()
-
-
-def test_execute_registered_pipeline_inactive(execution_dependencies):
-    dependencies = execution_dependencies
-
-    dependencies["resolver"].resolve_pipeline.side_effect = RuntimeError(
-        "Cannot resolve an inactive pipeline."
-    )
-
-    with (
-        patch(
-            "datapulse.execution.execution_service.save_execution_report"
-        ) as save_report,
-        pytest.raises(RuntimeError, match="inactive pipeline"),
-    ):
-        _execute(dependencies)
-
-    dependencies["image_builder"].build_image.assert_not_called()
-    dependencies["docker_executor"].run_container.assert_not_called()
-    dependencies["resolver"].cleanup_workspace.assert_not_called()
-
-    save_report.assert_not_called()

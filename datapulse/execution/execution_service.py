@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from datapulse.db.execution_repository import save_execution_report
 from datapulse.execution.docker_executor import DockerExecutor
@@ -66,6 +66,7 @@ def _read_execution_metadata(output_directory):
             raise ValueError(
                 "Execution report output_file points outside the output directory."
             )
+
         resolved_output_path = (output_directory / output_path).resolve()
 
         if not resolved_output_path.is_relative_to(output_directory.resolve()):
@@ -84,14 +85,17 @@ def _read_execution_metadata(output_directory):
     }
 
 
-def execute_pipeline(pipeline_function, pipeline_name):
-    """Execute a pipeline and persist its execution report."""
+def execute_pipeline(pipeline_function, pipeline_name, *, workspace_id):
+    """Execute a generic pipeline and persist it within a workspace."""
+
+    registered_workspace_id = UUID(str(workspace_id))
 
     execution_report = pipeline_function()
 
     database_record_id = save_execution_report(
         execution_report,
         pipeline_name,
+        workspace_id=registered_workspace_id,
     )
 
     return {
@@ -104,18 +108,25 @@ def execute_registered_pipeline(
     pipeline_id,
     input_directory,
     output_directory,
+    *,
+    workspace_id,
     resolver=None,
     image_builder=None,
     docker_executor=None,
 ):
     """Execute an active registered pipeline inside an isolated Docker container."""
 
+    registered_workspace_id = UUID(str(workspace_id))
+
     resolver = resolver or PipelineResolver()
     image_builder = image_builder or DockerImageBuilder()
     docker_executor = docker_executor or DockerExecutor()
 
-    # Step 1: Resolve registered pipeline artifacts.
-    resolved_pipeline = resolver.resolve_pipeline(pipeline_id)
+    # Step 1: Resolve artifacts using both pipeline and workspace identity.
+    resolved_pipeline = resolver.resolve_pipeline(
+        pipeline_id,
+        registered_workspace_id,
+    )
 
     try:
         started_at = datetime.now(UTC)
@@ -204,11 +215,12 @@ def execute_registered_pipeline(
             "execution_details": execution_result,
         }
 
-        # Step 6: Persist the execution report.
+        # Step 6: Persist the report in the same workspace used for resolution.
         database_record_id = save_execution_report(
             execution_report,
             resolved_pipeline["pipeline_name"],
             pipeline_id=resolved_pipeline["pipeline_id"],
+            workspace_id=registered_workspace_id,
         )
 
         return {
@@ -217,5 +229,5 @@ def execute_registered_pipeline(
         }
 
     finally:
-        # Step 7: Always clean up the resolved workspace.
+        # Step 7: Always clean up the resolved pipeline workspace.
         resolver.cleanup_workspace(resolved_pipeline)

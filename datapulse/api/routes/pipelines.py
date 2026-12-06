@@ -1,11 +1,11 @@
 import json
-import shutil
 import tempfile
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
 
+from datapulse.api.dependencies import CurrentWorkspace
 from datapulse.api.schemas import PipelineResponse
 from datapulse.db.pipeline_repository import (
     get_all_pipelines,
@@ -15,16 +15,54 @@ from datapulse.services.pipeline_service import register_pipeline_with_files
 
 router = APIRouter()
 
+MAX_SCRIPT_SIZE = 5 * 1024 * 1024
+MAX_REQUIREMENTS_SIZE = 1 * 1024 * 1024
+UPLOAD_CHUNK_SIZE = 64 * 1024
+
+
+def _copy_upload_with_limit(
+    upload: UploadFile,
+    destination: Path,
+    *,
+    max_size: int,
+    file_label: str,
+) -> None:
+    """Copy an uploaded file while enforcing its maximum size."""
+
+    total_size = 0
+
+    with destination.open("wb") as output:
+        while True:
+            chunk = upload.file.read(UPLOAD_CHUNK_SIZE)
+
+            if not chunk:
+                break
+
+            total_size += len(chunk)
+
+            if total_size > max_size:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail=f"{file_label} exceeds the maximum allowed size of "
+                    f"{max_size // (1024 * 1024)} MB.",
+                )
+
+            output.write(chunk)
+
 
 @router.get(
     "/",
     response_model=list[PipelineResponse],
     summary="List registered pipelines",
 )
-def list_pipelines():
-    """Retrieve all registered pipelines."""
+def list_pipelines(
+    current_workspace: CurrentWorkspace,
+):
+    """Retrieve pipelines belonging to the selected workspace."""
 
-    return get_all_pipelines()
+    workspace_id = current_workspace["workspace_id"]
+
+    return get_all_pipelines(workspace_id)
 
 
 @router.post(
@@ -36,11 +74,14 @@ def list_pipelines():
 def create_pipeline(
     pipeline_name: Annotated[str, Form()],
     script: Annotated[UploadFile, File()],
+    current_workspace: CurrentWorkspace,
     description: Annotated[str | None, Form()] = None,
     requirements: Annotated[UploadFile | None, File()] = None,
     configuration: Annotated[str, Form()] = "{}",
 ):
-    """Register a pipeline with its Python script and optional dependencies."""
+    """Register a pipeline inside the authenticated user's workspace."""
+
+    workspace_id = current_workspace["workspace_id"]
 
     if not pipeline_name.strip():
         raise HTTPException(
@@ -79,26 +120,38 @@ def create_pipeline(
 
             script_path = temp_path / "pipeline.py"
 
-            with script_path.open("wb") as destination:
-                shutil.copyfileobj(script.file, destination)
+            _copy_upload_with_limit(
+                script,
+                script_path,
+                max_size=MAX_SCRIPT_SIZE,
+                file_label="Pipeline script",
+            )
 
             dependency_path = None
 
             if requirements is not None:
                 dependency_path = temp_path / "requirements.txt"
 
-                with dependency_path.open("wb") as destination:
-                    shutil.copyfileobj(requirements.file, destination)
+                _copy_upload_with_limit(
+                    requirements,
+                    dependency_path,
+                    max_size=MAX_REQUIREMENTS_SIZE,
+                    file_label="Requirements file",
+                )
 
             result = register_pipeline_with_files(
                 pipeline_name=pipeline_name.strip(),
                 script_path=script_path,
+                workspace_id=workspace_id,
                 description=description,
                 dependency_path=dependency_path,
                 configuration=parsed_configuration,
             )
 
-        pipeline = get_pipeline_by_id(result["pipeline_id"])
+        pipeline = get_pipeline_by_id(
+            result["pipeline_id"],
+            workspace_id=workspace_id,
+        )
 
         if pipeline is None:
             raise RuntimeError("Registered pipeline could not be retrieved.")

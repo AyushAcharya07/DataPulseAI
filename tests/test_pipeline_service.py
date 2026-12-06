@@ -6,6 +6,8 @@ import pytest
 from datapulse.services.pipeline_service import register_pipeline_with_files
 from datapulse.storage.local_storage import LocalStorage
 
+WORKSPACE_ID = UUID("11111111-1111-4111-8111-111111111111")
+
 
 def test_register_pipeline_with_files(tmp_path):
     """Test successful pipeline registration with uploaded files."""
@@ -27,6 +29,7 @@ def test_register_pipeline_with_files(tmp_path):
     result = register_pipeline_with_files(
         pipeline_name="Test ETL",
         script_path=script,
+        workspace_id=WORKSPACE_ID,
         dependency_path=requirements,
         storage=storage,
         register_function=register_function,
@@ -44,6 +47,8 @@ def test_register_pipeline_with_files(tmp_path):
         register_function.call_args.kwargs["dependency_storage_key"],
     )
 
+    assert register_function.call_args.kwargs["workspace_id"] == WORKSPACE_ID
+
     register_function.assert_called_once()
 
 
@@ -57,6 +62,7 @@ def test_register_pipeline_invalid_script(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Invalid ETL",
             script_path=invalid_script,
+            workspace_id=WORKSPACE_ID,
             storage=MagicMock(),
             register_function=MagicMock(),
         )
@@ -77,6 +83,7 @@ def test_register_pipeline_rolls_back_storage_on_failure(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Failed ETL",
             script_path=script,
+            workspace_id=WORKSPACE_ID,
             storage=storage,
             register_function=register_function,
         )
@@ -103,6 +110,7 @@ def test_register_pipeline_dependency_upload_failure(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Failed ETL",
             script_path=script,
+            workspace_id=WORKSPACE_ID,
             dependency_path=requirements,
             storage=storage,
             register_function=MagicMock(),
@@ -125,6 +133,7 @@ def test_register_pipeline_invalid_dependency_filename(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Invalid ETL",
             script_path=script,
+            workspace_id=WORKSPACE_ID,
             dependency_path=dependencies,
             storage=MagicMock(),
             register_function=MagicMock(),
@@ -138,6 +147,7 @@ def test_register_pipeline_missing_script(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Missing ETL",
             script_path=tmp_path / "missing.py",
+            workspace_id=WORKSPACE_ID,
             storage=MagicMock(),
             register_function=MagicMock(),
         )
@@ -165,11 +175,11 @@ def test_register_pipeline_real_storage_rollback(tmp_path):
         register_pipeline_with_files(
             pipeline_name="Rollback Integration Test",
             script_path=script,
+            workspace_id=WORKSPACE_ID,
             dependency_path=requirements,
             storage=storage,
             register_function=failing_registration,
         )
 
-    # Confirm that both uploaded artifacts were removed.
     assert not list(storage_directory.rglob("pipeline.py"))
     assert not list(storage_directory.rglob("requirements.txt"))

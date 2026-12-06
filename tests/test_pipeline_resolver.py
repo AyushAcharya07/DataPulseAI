@@ -9,8 +9,8 @@ from datapulse.storage.local_storage import LocalStorage
 
 def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
     pipeline_id = uuid4()
+    workspace_id = uuid4()
 
-    # Create source artifacts
     source_directory = tmp_path / "source"
     source_directory.mkdir()
 
@@ -20,7 +20,6 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
     requirements_source = source_directory / "requirements.txt"
     requirements_source.write_text("pandas\n", encoding="utf-8")
 
-    # Store pipeline artifacts
     storage = LocalStorage(tmp_path / "storage")
 
     script_key = "pipelines/customer_etl/customer_pipeline.py"
@@ -29,7 +28,6 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
     storage.upload_file(script_source, script_key)
     storage.upload_file(requirements_source, requirements_key)
 
-    # Mock registry lookup
     pipeline = {
         "pipeline_id": pipeline_id,
         "pipeline_name": "Customer ETL",
@@ -42,7 +40,7 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
     )
 
     resolver = PipelineResolver(
@@ -50,11 +48,10 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
         workspace_directory=tmp_path / "workspaces",
     )
 
-    # Resolve pipeline
-    resolved = resolver.resolve_pipeline(pipeline_id)
+    resolved = resolver.resolve_pipeline(pipeline_id, workspace_id)
 
-    # Verify resolved metadata and files
     assert resolved["pipeline_id"] == pipeline_id
+    assert resolved["workspace_id"] == workspace_id
     assert resolved["pipeline_name"] == "Customer ETL"
     assert resolved["configuration"] == {"input_format": "csv"}
 
@@ -64,7 +61,6 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
     assert (
         resolved["script_path"].read_text(encoding="utf-8") == "print('Customer ETL')"
     )
-
     assert resolved["dependency_path"].read_text(encoding="utf-8") == "pandas\n"
 
     assert resolved["workspace_path"].is_dir()
@@ -72,12 +68,12 @@ def test_resolve_pipeline_successfully(tmp_path, monkeypatch):
 
 def test_resolve_pipeline_without_dependencies(tmp_path, monkeypatch):
     pipeline_id = uuid4()
+    workspace_id = uuid4()
 
     source_script = tmp_path / "customer_pipeline.py"
     source_script.write_text("print('Hello')", encoding="utf-8")
 
     storage = LocalStorage(tmp_path / "storage")
-
     script_key = "pipelines/customer_etl/customer_pipeline.py"
     storage.upload_file(source_script, script_key)
 
@@ -93,7 +89,7 @@ def test_resolve_pipeline_without_dependencies(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
     )
 
     resolver = PipelineResolver(
@@ -101,19 +97,23 @@ def test_resolve_pipeline_without_dependencies(tmp_path, monkeypatch):
         workspace_directory=tmp_path / "workspaces",
     )
 
-    resolved = resolver.resolve_pipeline(pipeline_id)
+    resolved = resolver.resolve_pipeline(pipeline_id, workspace_id)
 
     assert resolved["script_path"].is_file()
     assert resolved["dependency_path"] is None
     assert resolved["configuration"] == {}
+    assert resolved["workspace_id"] == workspace_id
     assert resolved["workspace_path"].is_dir()
 
 
 def test_resolve_pipeline_not_found(tmp_path, monkeypatch):
+    pipeline_id = uuid4()
+    workspace_id = uuid4()
+
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda pipeline_id: None,
+        lambda requested_pipeline_id, requested_workspace_id: None,
     )
 
     resolver = PipelineResolver(
@@ -122,25 +122,38 @@ def test_resolve_pipeline_not_found(tmp_path, monkeypatch):
     )
 
     with pytest.raises(LookupError, match="Pipeline not found"):
-        resolver.resolve_pipeline(uuid4())
+        resolver.resolve_pipeline(pipeline_id, workspace_id)
 
 
-def test_resolve_inactive_pipeline(tmp_path, monkeypatch):
+def test_resolve_pipeline_rejects_pipeline_from_another_workspace(
+    tmp_path,
+    monkeypatch,
+):
     pipeline_id = uuid4()
+    requested_workspace_id = uuid4()
+    actual_workspace_id = uuid4()
 
-    pipeline = {
-        "pipeline_id": pipeline_id,
-        "pipeline_name": "Customer ETL",
-        "status": "INACTIVE",
-        "script_storage_key": "pipelines/customer_etl/customer_pipeline.py",
-        "dependency_storage_key": None,
-        "configuration": {},
-    }
+    lookup_calls = []
+
+    def workspace_scoped_lookup(requested_pipeline, requested_workspace):
+        lookup_calls.append((requested_pipeline, requested_workspace))
+
+        if requested_workspace != actual_workspace_id:
+            return None
+
+        return {
+            "pipeline_id": pipeline_id,
+            "pipeline_name": "Customer ETL",
+            "status": "ACTIVE",
+            "script_storage_key": "pipelines/customer_etl/pipeline.py",
+            "dependency_storage_key": None,
+            "configuration": {},
+        }
 
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        workspace_scoped_lookup,
     )
 
     resolver = PipelineResolver(
@@ -148,12 +161,49 @@ def test_resolve_inactive_pipeline(tmp_path, monkeypatch):
         workspace_directory=tmp_path / "workspaces",
     )
 
-    with pytest.raises(RuntimeError, match="inactive pipeline"):
-        resolver.resolve_pipeline(pipeline_id)
+    with pytest.raises(LookupError, match="Pipeline not found"):
+        resolver.resolve_pipeline(
+            pipeline_id,
+            requested_workspace_id,
+        )
+
+    assert lookup_calls == [(pipeline_id, requested_workspace_id)]
 
 
-def test_resolve_pipeline_without_script_key(tmp_path, monkeypatch):
+def test_resolve_inactive_pipeline(tmp_path, monkeypatch):
     pipeline_id = uuid4()
+    workspace_id = uuid4()
+
+    pipeline = {
+        "pipeline_id": pipeline_id,
+        "pipeline_name": "Customer ETL",
+        "status": "INACTIVE",
+        "script_storage_key": "pipelines/customer_etl/pipeline.py",
+        "dependency_storage_key": None,
+        "configuration": {},
+    }
+
+    monkeypatch.setattr(
+        pipeline_resolver,
+        "get_pipeline_by_id",
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
+    )
+
+    resolver = PipelineResolver(
+        storage=LocalStorage(tmp_path / "storage"),
+        workspace_directory=tmp_path / "workspaces",
+    )
+
+    with pytest.raises(RuntimeError, match="inactive"):
+        resolver.resolve_pipeline(pipeline_id, workspace_id)
+
+
+def test_resolve_pipeline_without_script_storage_key(
+    tmp_path,
+    monkeypatch,
+):
+    pipeline_id = uuid4()
+    workspace_id = uuid4()
 
     pipeline = {
         "pipeline_id": pipeline_id,
@@ -167,7 +217,7 @@ def test_resolve_pipeline_without_script_key(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
     )
 
     resolver = PipelineResolver(
@@ -175,15 +225,16 @@ def test_resolve_pipeline_without_script_key(tmp_path, monkeypatch):
         workspace_directory=tmp_path / "workspaces",
     )
 
-    with pytest.raises(
-        ValueError,
-        match="does not have a script storage key",
-    ):
-        resolver.resolve_pipeline(pipeline_id)
+    with pytest.raises(RuntimeError, match="storage key is missing"):
+        resolver.resolve_pipeline(pipeline_id, workspace_id)
 
 
-def test_resolve_pipeline_with_missing_stored_script(tmp_path, monkeypatch):
+def test_resolve_pipeline_with_missing_stored_script(
+    tmp_path,
+    monkeypatch,
+):
     pipeline_id = uuid4()
+    workspace_id = uuid4()
 
     pipeline = {
         "pipeline_id": pipeline_id,
@@ -197,7 +248,7 @@ def test_resolve_pipeline_with_missing_stored_script(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
     )
 
     resolver = PipelineResolver(
@@ -206,15 +257,15 @@ def test_resolve_pipeline_with_missing_stored_script(tmp_path, monkeypatch):
     )
 
     with pytest.raises(FileNotFoundError, match="Stored file not found"):
-        resolver.resolve_pipeline(pipeline_id)
+        resolver.resolve_pipeline(pipeline_id, workspace_id)
 
     pipeline_workspace = tmp_path / "workspaces" / str(pipeline_id)
-
     assert not pipeline_workspace.exists()
 
 
 def test_cleanup_resolved_workspace(tmp_path, monkeypatch):
     pipeline_id = uuid4()
+    workspace_id = uuid4()
 
     source_script = tmp_path / "customer_pipeline.py"
     source_script.write_text("print('Hello')", encoding="utf-8")
@@ -235,7 +286,7 @@ def test_cleanup_resolved_workspace(tmp_path, monkeypatch):
     monkeypatch.setattr(
         pipeline_resolver,
         "get_pipeline_by_id",
-        lambda requested_id: pipeline,
+        lambda requested_pipeline_id, requested_workspace_id: pipeline,
     )
 
     resolver = PipelineResolver(
@@ -243,8 +294,7 @@ def test_cleanup_resolved_workspace(tmp_path, monkeypatch):
         workspace_directory=tmp_path / "workspaces",
     )
 
-    resolved = resolver.resolve_pipeline(pipeline_id)
-
+    resolved = resolver.resolve_pipeline(pipeline_id, workspace_id)
     workspace = resolved["workspace_path"]
 
     assert workspace.exists()
