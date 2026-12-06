@@ -9,7 +9,7 @@ export default function AppLayout() {
     <div className="relative isolate flex h-dvh w-full overflow-hidden bg-[#09091B]">
       <AppBackground />
 
-      {/* Fixed-height sidebar */}
+      {/* Application sidebar */}
       <aside className="relative z-20 h-dvh w-[260px] shrink-0">
         <AppSidebar />
       </aside>
@@ -18,9 +18,11 @@ export default function AppLayout() {
       <div className="relative z-10 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <AppHeader />
 
-        {/* Only this area scrolls */}
+        {/* Scrollable page content */}
         <main className="relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-          <Outlet />
+          <div className="mx-auto w-full px-5 py-7 sm:px-7 sm:py-8 lg:px-9 lg:py-9 2xl:px-10">
+            <Outlet />
+          </div>
         </main>
       </div>
     </div>

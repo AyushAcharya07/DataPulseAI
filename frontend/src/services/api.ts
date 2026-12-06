@@ -10,6 +10,11 @@ import type {
   ResetPasswordRequest,
 } from '../types/auth'
 
+import type {
+  PipelineRecord,
+  PipelineRegistrationPayload,
+} from '../types/pipeline'
+
 const API_BASE_URL = '/api/v1'
 
 export class ApiError extends Error {
@@ -28,15 +33,23 @@ async function request<T>(
   endpoint: string,
   options: RequestInit = {},
   accessToken?: string,
+  workspaceId?: string,
 ): Promise<T> {
   const headers = new Headers(options.headers)
 
-  if (options.body && !headers.has('Content-Type')) {
+  const isFormData =
+    typeof FormData !== 'undefined' && options.body instanceof FormData
+
+  if (options.body && !headers.has('Content-Type') && !isFormData) {
     headers.set('Content-Type', 'application/json')
   }
 
   if (accessToken) {
     headers.set('Authorization', `Bearer ${accessToken}`)
+  }
+
+  if (workspaceId) {
+    headers.set('X-Workspace-ID', workspaceId)
   }
 
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
@@ -121,5 +134,49 @@ export const authApi = {
         'X-CSRF-Token': csrfToken,
       },
     })
+  },
+}
+
+export const pipelineApi = {
+  list(
+    accessToken: string,
+    workspaceId: string,
+  ): Promise<PipelineRecord[]> {
+    return request<PipelineRecord[]>(
+      '/pipelines/',
+      { method: 'GET' },
+      accessToken,
+      workspaceId,
+    )
+  },
+
+  register(
+    payload: PipelineRegistrationPayload,
+    accessToken: string,
+    workspaceId: string,
+  ): Promise<PipelineRecord> {
+    const formData = new FormData()
+
+    formData.append('pipeline_name', payload.pipeline_name)
+    formData.append('script', payload.script)
+    formData.append('configuration', JSON.stringify(payload.configuration))
+
+    if (payload.description?.trim()) {
+      formData.append('description', payload.description.trim())
+    }
+
+    if (payload.requirements) {
+      formData.append('requirements', payload.requirements)
+    }
+
+    return request<PipelineRecord>(
+      '/pipelines/',
+      {
+        method: 'POST',
+        body: formData,
+      },
+      accessToken,
+      workspaceId,
+    )
   },
 }
