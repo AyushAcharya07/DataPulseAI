@@ -16,22 +16,30 @@ from fastapi import (
 from datapulse.api.dependencies import get_current_authenticated_user
 from datapulse.api.schemas import (
     CurrentUserResponse,
+    ForgotPasswordRequest,
     LoginRequest,
     LoginResponse,
     MessageResponse,
     RefreshResponse,
     RegisterRequest,
     RegisterResponse,
+    ResetPasswordRequest,
 )
 from datapulse.services.auth_service import (
     EmailAlreadyRegisteredError,
     InactiveAccountError,
     InvalidCredentialsError,
+    InvalidPasswordResetTokenError,
     InvalidRefreshTokenError,
     authenticate_user,
     logout_user,
     refresh_session,
     register_user,
+    request_password_reset,
+    reset_user_password,
+)
+from datapulse.services.password_reset_delivery import (
+    deliver_password_reset_link,
 )
 
 router = APIRouter()
@@ -42,6 +50,16 @@ CSRF_HEADER_NAME = "X-CSRF-Token"
 
 REFRESH_TOKEN_MAX_AGE = 7 * 24 * 60 * 60
 AUTH_COOKIE_PATH = "/api/v1/auth"
+CSRF_COOKIE_PATH = "/"
+
+PASSWORD_RESET_GENERIC_MESSAGE = (
+    "If an account exists with that email address, "
+    "password reset instructions will be sent."
+)
+
+PASSWORD_RESET_SUCCESS_MESSAGE = (
+    "Your password has been reset successfully. Please sign in again."
+)
 
 
 AuthenticatedUser = Annotated[
@@ -74,12 +92,12 @@ def _cookie_samesite() -> str:
     return value
 
 
-def _cookie_options() -> dict[str, Any]:
+def _cookie_options(path: str) -> dict[str, Any]:
     """Return common authentication cookie options."""
     return {
         "secure": _cookie_secure(),
         "samesite": _cookie_samesite(),
-        "path": AUTH_COOKIE_PATH,
+        "path": path,
     }
 
 
@@ -89,14 +107,13 @@ def _set_auth_cookies(
 ) -> None:
     """Set the HttpOnly refresh token and readable CSRF token cookies."""
     csrf_token = secrets.token_urlsafe(32)
-    options = _cookie_options()
 
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
         value=refresh_token,
         max_age=REFRESH_TOKEN_MAX_AGE,
         httponly=True,
-        **options,
+        **_cookie_options(AUTH_COOKIE_PATH),
     )
 
     response.set_cookie(
@@ -104,24 +121,22 @@ def _set_auth_cookies(
         value=csrf_token,
         max_age=REFRESH_TOKEN_MAX_AGE,
         httponly=False,
-        **options,
+        **_cookie_options(CSRF_COOKIE_PATH),
     )
 
 
 def _clear_auth_cookies(response: Response) -> None:
     """Delete authentication cookies using their original cookie paths."""
-    options = _cookie_options()
-
     response.delete_cookie(
         key=REFRESH_COOKIE_NAME,
         httponly=True,
-        **options,
+        **_cookie_options(AUTH_COOKIE_PATH),
     )
 
     response.delete_cookie(
         key=CSRF_COOKIE_NAME,
         httponly=False,
-        **options,
+        **_cookie_options(CSRF_COOKIE_PATH),
     )
 
 
@@ -228,6 +243,50 @@ def login(
         "access_token": result["tokens"]["access_token"],
         "token_type": "bearer",
     }
+
+
+@router.post(
+    "/forgot-password",
+    response_model=MessageResponse,
+)
+def forgot_password(
+    payload: ForgotPasswordRequest,
+) -> dict[str, str]:
+    """Initiate password recovery without disclosing account existence."""
+    token = request_password_reset(payload.email)
+
+    if token is not None:
+        deliver_password_reset_link(
+            email=payload.email,
+            token=token,
+        )
+
+    return {"message": PASSWORD_RESET_GENERIC_MESSAGE}
+
+
+@router.post(
+    "/reset-password",
+    response_model=MessageResponse,
+)
+def reset_password(
+    payload: ResetPasswordRequest,
+    response: Response,
+) -> dict[str, str]:
+    """Reset a user's password using a valid single-use reset token."""
+    try:
+        reset_user_password(
+            token=payload.token,
+            new_password=payload.new_password,
+        )
+    except InvalidPasswordResetTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This password reset link is invalid or has expired.",
+        ) from None
+
+    _clear_auth_cookies(response)
+
+    return {"message": PASSWORD_RESET_SUCCESS_MESSAGE}
 
 
 @router.post(

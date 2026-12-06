@@ -60,7 +60,6 @@ class RegisterRequest(BaseModel):
     @classmethod
     def validate_email(cls, value: str) -> str:
         value = value.strip().lower()
-
         email_pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
         if not re.fullmatch(email_pattern, value):
@@ -79,13 +78,36 @@ class LoginRequest(BaseModel):
     @classmethod
     def validate_email(cls, value: str) -> str:
         value = value.strip().lower()
-
         email_pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
         if not re.fullmatch(email_pattern, value):
             raise ValueError("A valid email address is required.")
 
         return value
+
+
+class ForgotPasswordRequest(BaseModel):
+    """Request schema for initiating password recovery."""
+
+    email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        value = value.strip().lower()
+        email_pattern = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+        if not re.fullmatch(email_pattern, value):
+            raise ValueError("A valid email address is required.")
+
+        return value
+
+
+class ResetPasswordRequest(BaseModel):
+    """Request schema for completing password recovery."""
+
+    token: str = Field(min_length=1, max_length=512)
+    new_password: str = Field(min_length=12, max_length=128)
 
 
 # -------------------------------------------------------------------

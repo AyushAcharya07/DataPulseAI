@@ -1,8 +1,11 @@
+import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 
 from psycopg import Connection, errors
 
 from datapulse.db import (
+    password_reset_repository,
     session_repository,
     user_repository,
     workspace_repository,
@@ -17,6 +20,7 @@ from datapulse.security.tokens import (
 )
 
 REFRESH_TOKEN_EXPIRE_DAYS = 7
+PASSWORD_RESET_TOKEN_EXPIRE_MINUTES = 30
 
 
 class AuthenticationError(Exception):
@@ -41,6 +45,10 @@ class InvalidRefreshTokenError(AuthenticationError):
 
 class InvalidAccessTokenError(AuthenticationError):
     """Raised when an access token is invalid or expired."""
+
+
+class InvalidPasswordResetTokenError(AuthenticationError):
+    """Raised when a password-reset token is invalid, expired, or used."""
 
 
 def _create_session_tokens(
@@ -72,6 +80,15 @@ def _create_session_tokens(
         "refresh_token": refresh_token,
         "token_type": "bearer",
     }
+
+
+def _hash_password_reset_token(token: str) -> str:
+    """Return the SHA-256 digest of a password-reset token."""
+
+    if not isinstance(token, str) or not token:
+        raise ValueError("Password-reset token must be a non-empty string.")
+
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def register_user(
@@ -282,6 +299,193 @@ def logout_user(refresh_token: str) -> bool:
     token_hash = hash_refresh_token(refresh_token)
 
     return session_repository.revoke_session_by_token_hash(token_hash)
+
+
+def request_password_reset(email: str) -> str | None:
+    """Create a password-reset token for an active account.
+
+    Returns the raw token for the delivery layer. Only its SHA-256
+    digest is persisted in PostgreSQL.
+
+    Returns None for unknown or inactive accounts so callers can
+    provide an account-enumeration-resistant response.
+    """
+
+    if not isinstance(email, str) or not email.strip():
+        raise ValueError("A valid email address is required.")
+
+    normalized_email = email.strip().lower()
+
+    connection = get_db_connection()
+
+    try:
+        # Lock the account row so concurrent reset requests for the same
+        # account cannot race while replacing its active reset token.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT user_id, is_active
+                FROM users
+                WHERE email = %s
+                FOR UPDATE;
+                """,
+                (normalized_email,),
+            )
+
+            user = cursor.fetchone()
+
+        if user is None or not user[1]:
+            connection.commit()
+            return None
+
+        user_id = user[0]
+
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = _hash_password_reset_token(raw_token)
+
+        expires_at = datetime.now(UTC) + timedelta(
+            minutes=PASSWORD_RESET_TOKEN_EXPIRE_MINUTES
+        )
+
+        password_reset_repository.create_reset_token(
+            user_id=user_id,
+            token_hash=token_hash,
+            expires_at=expires_at,
+            connection=connection,
+        )
+
+        connection.commit()
+
+        return raw_token
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def reset_user_password(
+    token: str,
+    new_password: str,
+) -> bool:
+    """Reset a user's password using a valid, single-use reset token.
+
+    Password update, token consumption, invalidation of other reset
+    tokens, and revocation of all user sessions share one transaction.
+    """
+
+    if not isinstance(new_password, str) or len(new_password) < 12:
+        raise ValueError("Password must contain at least 12 characters.")
+
+    if len(new_password) > 128:
+        raise ValueError("Password cannot exceed 128 characters.")
+
+    token_hash = _hash_password_reset_token(token)
+
+    # Verify the token exists before performing the expensive Argon2id
+    # password hash operation.
+    initial_token = password_reset_repository.get_active_reset_token(token_hash)
+
+    if initial_token is None:
+        raise InvalidPasswordResetTokenError(
+            "Password-reset token is invalid or expired."
+        )
+
+    new_password_hash = hash_password(new_password)
+
+    connection = get_db_connection()
+
+    try:
+        # Keep account and token locks in a consistent order with
+        # request_password_reset to avoid lock-order deadlocks.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT user_id, is_active
+                FROM users
+                WHERE user_id = %s
+                FOR UPDATE;
+                """,
+                (initial_token["user_id"],),
+            )
+
+            user = cursor.fetchone()
+
+        if user is None or not user[1]:
+            raise InvalidPasswordResetTokenError(
+                "Password-reset token is invalid or expired."
+            )
+
+        # Recheck and lock the token after acquiring the account lock.
+        # This prevents concurrent reuse of the same reset token.
+        reset_token = password_reset_repository.get_active_reset_token(
+            token_hash,
+            connection=connection,
+            for_update=True,
+        )
+
+        if reset_token is None:
+            raise InvalidPasswordResetTokenError(
+                "Password-reset token is invalid or expired."
+            )
+
+        if reset_token["user_id"] != initial_token["user_id"]:
+            raise InvalidPasswordResetTokenError(
+                "Password-reset token is invalid or expired."
+            )
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE users
+                SET password_hash = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = %s
+                  AND is_active = TRUE;
+                """,
+                (
+                    new_password_hash,
+                    reset_token["user_id"],
+                ),
+            )
+
+            if cursor.rowcount != 1:
+                raise InvalidPasswordResetTokenError(
+                    "Password-reset token is invalid or expired."
+                )
+
+        consumed = password_reset_repository.consume_reset_token(
+            reset_token["reset_token_id"],
+            connection=connection,
+        )
+
+        if not consumed:
+            raise InvalidPasswordResetTokenError(
+                "Password-reset token is invalid or expired."
+            )
+
+        password_reset_repository.revoke_active_tokens(
+            reset_token["user_id"],
+            connection=connection,
+        )
+
+        session_repository.revoke_all_user_sessions(
+            reset_token["user_id"],
+            connection=connection,
+        )
+
+        connection.commit()
+
+        return True
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
 
 
 def get_current_user(access_token: str) -> dict:
